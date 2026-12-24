@@ -147,8 +147,16 @@ def matchFeaturesBatch(chunk_descriptors, faiss_index, frame_ids, frame_to_descr
     if not prepared_descriptors:
         return results
 
-    all_descriptors = np.vstack(prepared_descriptors).astype('float32')
-    _, indices = faiss_index.search(all_descriptors, top_k)
+    all_descriptors = np.ascontiguousarray(np.vstack(prepared_descriptors), dtype='float32')
+
+    # Many chunks are identical (solid black or white, say). Search each
+    # distinct descriptor once and share its neighbors with the duplicates.
+    # Viewing each row as one opaque value is much faster than unique(axis=0).
+    row_type = np.dtype((np.void, all_descriptors.dtype.itemsize * all_descriptors.shape[1]))
+    _, first_rows, inverse = np.unique(all_descriptors.view(row_type).ravel(),
+                                       return_index=True, return_inverse=True)
+    _, unique_indices = faiss_index.search(all_descriptors[first_rows], top_k)
+    indices = unique_indices[inverse]
 
     offset = 0
     for position, size in zip(chunk_positions, chunk_sizes):

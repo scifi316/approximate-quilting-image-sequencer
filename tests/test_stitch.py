@@ -269,6 +269,25 @@ class TestMatchFeaturesBatch:
             ("frame_c.png", 1),
         ]
 
+    def test_identical_descriptors_are_searched_once(self, small_index, monkeypatch):
+        index, frame_ids, mapping, vectors = small_index
+        searched_rows = []
+        original_search = index.search
+
+        def recording_search(queries, top_k):
+            searched_rows.append(len(queries))
+            return original_search(queries, top_k)
+
+        monkeypatch.setattr(index, "search", recording_search)
+        # frame_c, frame_a, frame_c, frame_a, frame_c
+        chunk_descriptors = [vectors[i:i + 1] for i in (4, 0, 4, 0, 4)]
+
+        results = stitch.matchFeaturesBatch(chunk_descriptors, index, frame_ids, mapping, top_k=1)
+
+        assert searched_rows == [2]
+        assert [frame for frame, _ in results] == [
+            "frame_c.png", "frame_a.png", "frame_c.png", "frame_a.png", "frame_c.png"]
+
     def test_none_and_empty_chunks_yield_none_without_breaking_other_chunks(self, small_index):
         index, frame_ids, mapping, vectors = small_index
         chunk_descriptors = [None, vectors[0:1], np.empty((0, 4), dtype="float32")]
