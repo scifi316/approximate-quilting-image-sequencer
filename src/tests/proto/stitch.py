@@ -408,8 +408,8 @@ METADATA_FILENAME = "database_meta.json"  # written by build_database.py
 def resolveQueryConfig(database_dir, environ):
     """Work out the descriptor settings to query with. Settings recorded by
     build_database.py win; an environment variable that contradicts them is an
-    error. Databases built before metadata existed fall back to the
-    environment variables and their defaults."""
+    error. Databases built before metadata existed were SIFT unless the
+    environment variables say otherwise, so that stays the fallback here."""
     metadata_path = Path(database_dir) / METADATA_FILENAME
     metadata = json.loads(metadata_path.read_text()) if metadata_path.exists() else {}
 

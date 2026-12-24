@@ -24,7 +24,7 @@ DESCRIPTOR_DIM = 128  # SIFT descriptor dimensionality
 # whole (shrunken) frame into each chunk, so this compares a target chunk with
 # exactly what would be placed there.
 DESCRIPTOR_TYPES = ("sift", "tile", "frame")
-DEFAULT_DESCRIPTOR_TYPE = "sift"
+DEFAULT_DESCRIPTOR_TYPE = "frame"
 
 # Tile-descriptor defaults. 40 evenly divides both 1920 and 1080 (this
 # project's supported resolution) with no edge cropping, at roughly 4x the
@@ -120,14 +120,14 @@ def buildDatabase(mv_frames_folder, output_dir=".", index_type=None, use_gpu=Fal
     """Build a Faiss index of per-frame descriptors from the MV frames, along
     with a mapping from each descriptor back to the frame it came from.
 
-    descriptor_type="sift" (default) uses sparse SIFT keypoints, one entry
+    descriptor_type="frame" (default) stores one thumbnail per source frame
+    and places no constraint on the chunk size used at query time.
+    descriptor_type="sift" uses sparse SIFT keypoints, one entry
     per detected keypoint. descriptor_type="tile" uses one dense descriptor
     per chunk_width x chunk_height grid tile instead (see
     src.common.computeTileDescriptors) -- required for fine-grained quilting
     (small chunk sizes), since SIFT keypoint density doesn't scale down with
     tile size. chunk_width/chunk_height are only used in "tile" mode.
-    descriptor_type="frame" stores one thumbnail per source frame and places no
-    constraint on the chunk size used at query time.
 
     index_type and thumb_size default according to descriptor_type. The
     settings used are written to database_meta.json next to the index, so

@@ -60,16 +60,17 @@ descriptors handed to `matchFeaturesBatch`.)
   result is converted back to a plain CPU index before being written, so no
   GPU is needed later to load or query it.
 
-## Default: `hnsw`
+## Default index for `sift` and `tile`: `hnsw`
 
-`build_database.py`'s `DEFAULT_INDEX_TYPE` is `"hnsw"`: it needs no CUDA
+The default descriptor type is now `frame`, which uses an exact `flat` index.
+For the other two, `DEFAULT_INDEX_TYPE` is `"hnsw"`: it needs no CUDA
 dependency, no training step (so the low-memory incremental per-frame
 `add()` from the earlier bugfix pass still applies), and delivers the
 second-best query latency in this benchmark for a middling size cost.
 Override it per-run with the `FAISS_INDEX_TYPE` environment variable, e.g.:
 
 ```
-FAISS_INDEX_TYPE=ivfflat python src/database/build_database.py
+QUILT_DESCRIPTOR_TYPE=sift FAISS_INDEX_TYPE=ivfflat python src/database/build_database.py
 ```
 
 ## Synthetic dataset (fast iteration)
@@ -137,7 +138,8 @@ small batches.
 
 - Requires `individual_descriptors_faiss_index.bin` at the repo root
   (`--dataset real` reconstructs the raw descriptors from it) -- run
-  `python src/database/build_database.py` first if it doesn't exist.
+  `QUILT_DESCRIPTOR_TYPE=sift FAISS_INDEX_TYPE=flat python
+  src/database/build_database.py` first to reproduce the numbers above.
 - Faiss's IVF/PQ training re-scans the full training set on every k-means
   iteration (25 by default); the harness caps the training sample at
   `TRAIN_SAMPLE_CAP` (200K vectors) and still `add()`s every descriptor

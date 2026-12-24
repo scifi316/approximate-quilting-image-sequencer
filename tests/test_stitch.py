@@ -434,7 +434,7 @@ class TestProcessTargetImagesParallel:
 
         db_dir = tmp_path / "db"
         db_dir.mkdir()
-        build_database.buildDatabase(mv_frames_dir, output_dir=db_dir)
+        build_database.buildDatabase(mv_frames_dir, output_dir=db_dir, descriptor_type="sift")
 
         target_dir = tmp_path / "targets"
         target_dir.mkdir()
@@ -484,7 +484,7 @@ class TestProcessTargetImagesParallel:
 
         db_dir = tmp_path / "db"
         db_dir.mkdir()
-        build_database.buildDatabase(mv_frames_dir, output_dir=db_dir)
+        build_database.buildDatabase(mv_frames_dir, output_dir=db_dir, descriptor_type="sift")
 
         target_dir = tmp_path / "targets"
         target_dir.mkdir()

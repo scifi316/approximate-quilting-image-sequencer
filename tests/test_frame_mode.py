@@ -101,3 +101,13 @@ class TestParallelFailuresAreReported:
         with pytest.raises(Exception, match="process pool"):
             stitch.processTargetImagesParallel(tmp_path, tmp_path / "index.bin", tmp_path / "ids.npy",
                                                tmp_path / "map.npy", tmp_path, tmp_path / "out", num_workers=2)
+
+
+def test_frame_is_the_default_descriptor_type(tmp_path):
+    frames = tmp_path / "frames"
+    frames.mkdir()
+    cv2.imwrite(str(frames / "top.png"), _shapeFrame("top"))
+
+    build_database.buildDatabase(frames, output_dir=tmp_path)
+
+    assert stitch.resolveQueryConfig(tmp_path, {})["descriptor_type"] == "frame"
