@@ -24,6 +24,7 @@ __pycache__/
 #Files
 /*.npy
 /*.bin
+/database_meta.json
 /*.png
 /src/database/*.bin
 /src/database/*.npy

@@ -2,10 +2,12 @@ import cv2
 import numpy as np
 import faiss
 from pathlib import Path
+import json
 import multiprocessing
 import os
 import sys
 from collections import Counter
+from concurrent.futures import ProcessPoolExecutor, as_completed
 
 # Root directory solve
 root_dir = Path(__file__).resolve().parents[3]  # src/tests/proto --> $main dir
@@ -67,18 +69,15 @@ def detectFeaturesForChunks(image, chunks, chunk_width, chunk_height, detector=N
     return [np.array(bucket, dtype='float32') if bucket else None for bucket in buckets]
 
 
-def _padOrValidateDescriptors(descriptors, faiss_index):
-    """Zero-pad descriptors up to the index's dimensionality if they're
-    smaller, or return None if the dimensionality can't be reconciled."""
-    descriptor_dim = descriptors.shape[1]
-    if descriptor_dim < faiss_index.d:
-        padded_descriptors = np.zeros((descriptors.shape[0], faiss_index.d), dtype='float32')
-        padded_descriptors[:, :descriptor_dim] = descriptors
-        return padded_descriptors
-    if descriptor_dim != faiss_index.d:
-        print(f"Error: Descriptor dimension {descriptor_dim} does not match Faiss index dimension {faiss_index.d}.")
-        return None
-    return descriptors
+def _validateDescriptors(descriptors, faiss_index):
+    """Raise if the query descriptors don't belong to the index's vector space.
+    A mismatch means the database was built with different descriptor settings,
+    and any "matches" would be meaningless."""
+    if descriptors.shape[1] != faiss_index.d:
+        raise ValueError(
+            f"Descriptor dimension {descriptors.shape[1]} does not match Faiss index dimension "
+            f"{faiss_index.d}: the database was built with different descriptor settings."
+        )
 
 
 def _votesFromIndices(indices, frame_ids, frame_to_descriptor_indices):
@@ -111,9 +110,7 @@ def matchFeatures(descriptors, faiss_index, frame_ids, frame_to_descriptor_indic
     if descriptors is None or len(descriptors) == 0:
         return None, None  # No features detected
 
-    descriptors = _padOrValidateDescriptors(descriptors, faiss_index)
-    if descriptors is None:
-        return None, None
+    _validateDescriptors(descriptors, faiss_index)
 
     _, indices = faiss_index.search(descriptors, top_k)
     votes = _votesFromIndices(indices, frame_ids, frame_to_descriptor_indices)
@@ -142,19 +139,24 @@ def matchFeaturesBatch(chunk_descriptors, faiss_index, frame_ids, frame_to_descr
         if descriptors is None or len(descriptors) == 0:
             continue
 
-        prepared = _padOrValidateDescriptors(descriptors, faiss_index)
-        if prepared is None:
-            continue
-
-        prepared_descriptors.append(prepared)
+        _validateDescriptors(descriptors, faiss_index)
+        prepared_descriptors.append(descriptors)
         chunk_positions.append(position)
-        chunk_sizes.append(prepared.shape[0])
+        chunk_sizes.append(descriptors.shape[0])
 
     if not prepared_descriptors:
         return results
 
-    all_descriptors = np.vstack(prepared_descriptors).astype('float32')
-    _, indices = faiss_index.search(all_descriptors, top_k)
+    all_descriptors = np.ascontiguousarray(np.vstack(prepared_descriptors), dtype='float32')
+
+    # Many chunks are identical (solid black or white, say). Search each
+    # distinct descriptor once and share its neighbors with the duplicates.
+    # Viewing each row as one opaque value is much faster than unique(axis=0).
+    row_type = np.dtype((np.void, all_descriptors.dtype.itemsize * all_descriptors.shape[1]))
+    _, first_rows, inverse = np.unique(all_descriptors.view(row_type).ravel(),
+                                       return_index=True, return_inverse=True)
+    _, unique_indices = faiss_index.search(all_descriptors[first_rows], top_k)
+    indices = unique_indices[inverse]
 
     offset = 0
     for position, size in zip(chunk_positions, chunk_sizes):
@@ -174,6 +176,12 @@ def matchFeaturesBatch(chunk_descriptors, faiss_index, frame_ids, frame_to_descr
 def fallbackFrame(frame_ids):
     """Fallback mechanism to select a default frame if no valid match is found."""
     return frame_ids[0] if frame_ids else None
+
+
+def _resizeToChunk(frame, chunk_width, chunk_height):
+    """Shrink a source frame to tile size. INTER_AREA averages the covered
+    pixels (matching how the descriptors are computed) instead of aliasing."""
+    return cv2.resize(frame, (chunk_width, chunk_height), interpolation=cv2.INTER_AREA)
 
 
 def quiltImage(chunk_results, mv_frames_folder, target_image_shape, chunk_width, chunk_height):
@@ -198,14 +206,16 @@ def quiltImage(chunk_results, mv_frames_folder, target_image_shape, chunk_width,
                 print(f"Frame {frame_path} not found.")
                 resized_frame_cache[match_frame_id] = None
             else:
-                resized_frame_cache[match_frame_id] = cv2.resize(mv_frame, (chunk_width, chunk_height))
+                resized_frame_cache[match_frame_id] = _resizeToChunk(mv_frame, chunk_width, chunk_height)
 
         resized_frame = resized_frame_cache[match_frame_id]
         if resized_frame is None:
             # Fill in a default color for missing frames
             quilted_image[y:y + chunk_height, x:x + chunk_width] = (0, 0, 0)
         else:
-            quilted_image[y:y + chunk_height, x:x + chunk_width] = resized_frame
+            # Chunks on the right/bottom edge may be partial: crop to fit.
+            region = quilted_image[y:y + chunk_height, x:x + chunk_width]
+            region[:] = resized_frame[:region.shape[0], :region.shape[1]]
 
     return quilted_image
 
@@ -252,7 +262,7 @@ def quiltImageGrid(chunk_results, mv_frames_folder, target_image_shape, chunk_wi
                 print(f"Frame {os.path.join(mv_frames_folder, match_frame_id)} not found.")
                 resized_by_frame_id[match_frame_id] = black_tile
             else:
-                resized_by_frame_id[match_frame_id] = cv2.resize(mv_frame, (chunk_width, chunk_height))
+                resized_by_frame_id[match_frame_id] = _resizeToChunk(mv_frame, chunk_width, chunk_height)
         return resized_by_frame_id[match_frame_id]
 
     match_frame_ids = [match_frame_id for _, _, match_frame_id, _ in chunk_results]
@@ -286,7 +296,7 @@ def _descriptorsForChunks(target_image, image_chunks, chunk_width, chunk_height,
     if descriptor_type == "sift":
         return detectFeaturesForChunks(target_image, image_chunks, chunk_width, chunk_height, detector)
 
-    if descriptor_type == "tile":
+    if descriptor_type in ("tile", "frame"):
         # One dense descriptor per tile -- unlike SIFT, this never leaves a
         # chunk with nothing to match on, which is what makes small chunk
         # sizes (fine-grained quilting) viable. See
@@ -294,7 +304,7 @@ def _descriptorsForChunks(target_image, image_chunks, chunk_width, chunk_height,
         descriptors, _, _ = computeTileDescriptors(target_image, chunk_width, chunk_height, thumb_size)
         return [row.reshape(1, -1) for row in descriptors]
 
-    raise ValueError(f"Unknown descriptor type {descriptor_type!r}; choose from 'sift' or 'tile'.")
+    raise ValueError(f"Unknown descriptor type {descriptor_type!r}; choose from 'sift', 'tile' or 'frame'.")
 
 
 def processTargetImage(target_image_path, faiss_index, frame_ids, frame_to_descriptor_indices,
@@ -342,7 +352,11 @@ def processTargetImage(target_image_path, faiss_index, frame_ids, frame_to_descr
     # then match all chunks in a single batched Faiss search
     chunk_descriptors = _descriptorsForChunks(target_image, image_chunks, chunk_width, chunk_height,
                                                descriptor_type, detector, thumb_size)
-    matches = matchFeaturesBatch(chunk_descriptors, faiss_index, frame_ids, frame_to_descriptor_indices)
+    # "frame" holds one vector per source frame, so take the single nearest
+    # one; voting across several neighbors would let a worse frame win.
+    top_k = 1 if descriptor_type == "frame" else 7
+    matches = matchFeaturesBatch(chunk_descriptors, faiss_index, frame_ids, frame_to_descriptor_indices,
+                                 top_k=top_k)
 
     chunk_results = [
         (x, y, match_frame_id, match_score)
@@ -354,7 +368,7 @@ def processTargetImage(target_image_path, faiss_index, frame_ids, frame_to_descr
     # use quiltImageGrid's vectorized assembly; SIFT mode may have partial
     # edge chunks (image dims not evenly divisible by chunk size), which
     # only the general per-chunk quiltImage handles.
-    if descriptor_type == "tile":
+    if descriptor_type in ("tile", "frame"):
         quilted_image = quiltImageGrid(chunk_results, mv_frames_folder, target_image.shape, chunk_width,
                                         chunk_height, thumbnail_cache=thumbnail_cache)
     else:
@@ -394,6 +408,33 @@ def _moveIndexToGpu(faiss_index):
     gpu_resources.setPinnedMemory(GPU_PINNED_MEMORY_BYTES)
     gpu_index = faiss.index_cpu_to_gpu(gpu_resources, 0, faiss_index)
     return gpu_index, gpu_resources
+
+
+METADATA_FILENAME = "database_meta.json"  # written by build_database.py
+
+
+def resolveQueryConfig(database_dir, environ):
+    """Work out the descriptor settings to query with. Settings recorded by
+    build_database.py win; an environment variable that contradicts them is an
+    error. Databases built before metadata existed were SIFT unless the
+    environment variables say otherwise, so that stays the fallback here."""
+    metadata_path = Path(database_dir) / METADATA_FILENAME
+    metadata = json.loads(metadata_path.read_text()) if metadata_path.exists() else {}
+
+    def setting(key, variable, default, convert=int):
+        requested = convert(environ[variable]) if environ.get(variable) else None
+        recorded = metadata.get(key)
+        if recorded is not None and requested is not None and requested != recorded:
+            raise ValueError(f"{variable}={requested} contradicts the database, which was built "
+                             f"with {key}={recorded}. Unset it or rebuild the database.")
+        return recorded if recorded is not None else (requested if requested is not None else default)
+
+    return {
+        "descriptor_type": setting("descriptor_type", "QUILT_DESCRIPTOR_TYPE", "sift", str),
+        "chunk_width": setting("chunk_width", "QUILT_CHUNK_WIDTH", 96),
+        "chunk_height": setting("chunk_height", "QUILT_CHUNK_HEIGHT", 72),
+        "thumb_size": setting("thumb_size", "QUILT_THUMB_SIZE", 4),
+    }
 
 
 _worker_state = {}
@@ -495,16 +536,31 @@ def processTargetImagesParallel(target_image_dir, faiss_index_path, frame_ids_pa
         for output_index, filename in enumerate(filenames, start=1)
     ]
 
-    with multiprocessing.Pool(
-        processes=num_workers,
+    for required_path in (faiss_index_path, frame_ids_path, descriptor_indices_path):
+        if not os.path.exists(required_path):
+            raise FileNotFoundError(f"Database file {required_path} not found -- run build_database.py first.")
+
+    # "spawn" (already the default on Windows/macOS): forking a process whose
+    # Faiss/OpenMP threads have already run deadlocks the workers on Linux.
+    # ProcessPoolExecutor raises BrokenProcessPool if a worker fails to start,
+    # where multiprocessing.Pool would keep respawning it forever.
+    with ProcessPoolExecutor(
+        max_workers=num_workers,
+        mp_context=multiprocessing.get_context("spawn"),
         initializer=_initWorker,
         initargs=(faiss_index_path, frame_ids_path, descriptor_indices_path, mv_frames_folder,
                   chunk_width, chunk_height, threads_per_worker, descriptor_type, thumb_size, use_gpu,
                   upscale_to),
-    ) as pool:
-        for completed, _ in enumerate(pool.imap_unordered(_processOneFrameInWorker, tasks), start=1):
-            if on_progress:
-                on_progress(completed)
+    ) as executor:
+        futures = [executor.submit(_processOneFrameInWorker, task) for task in tasks]
+        try:
+            for completed, future in enumerate(as_completed(futures), start=1):
+                future.result()
+                if on_progress:
+                    on_progress(completed)
+        except BaseException:
+            executor.shutdown(cancel_futures=True)
+            raise
 
     return len(tasks)
 
@@ -523,15 +579,8 @@ if __name__ == "__main__":
     # processing one frame at a time. Override worker count with
     # QUILT_WORKERS=N; QUILT_WORKERS=1 falls back to effectively sequential.
     num_workers = int(os.environ.get('QUILT_WORKERS', 0)) or None
-    # Must match the database's build_database.py descriptor_type/chunk
-    # size/thumb_size (QUILT_DESCRIPTOR_TYPE/QUILT_CHUNK_WIDTH/
-    # QUILT_CHUNK_HEIGHT/QUILT_THUMB_SIZE there) -- these are two ends of
-    # the same descriptor space and will silently produce nonsense matches
-    # if mismatched.
-    descriptor_type = os.environ.get('QUILT_DESCRIPTOR_TYPE', 'sift')
-    chunk_width = int(os.environ.get('QUILT_CHUNK_WIDTH', 96))
-    chunk_height = int(os.environ.get('QUILT_CHUNK_HEIGHT', 72))
-    thumb_size = int(os.environ.get('QUILT_THUMB_SIZE', 4))
+    # Descriptor settings come from the database's metadata when present.
+    config = resolveQueryConfig(root_dir, os.environ)
     use_gpu = os.environ.get('QUILT_USE_GPU', '').lower() in ('1', 'true', 'yes')
     # Resize each target frame to QUILT_UPSCALE_WIDTHxQUILT_UPSCALE_HEIGHT
     # before chunking -- e.g. 3840x2160 to chunk a 1080p source at 4K,
@@ -548,9 +597,8 @@ if __name__ == "__main__":
             print(f"  {completed}/{total_frames} frames quilted")
 
     processTargetImagesParallel(target_image_path, faiss_index_path, frame_ids_path, descriptor_indices_path,
-                                 mv_frames_folder, output_dir, chunk_width=chunk_width, chunk_height=chunk_height,
-                                 num_workers=num_workers, on_progress=_report_progress,
-                                 descriptor_type=descriptor_type, thumb_size=thumb_size, use_gpu=use_gpu,
-                                 upscale_to=upscale_to)
+                                 mv_frames_folder, output_dir, num_workers=num_workers,
+                                 on_progress=_report_progress, use_gpu=use_gpu, upscale_to=upscale_to,
+                                 **config)
 
     print("Quilted all images")

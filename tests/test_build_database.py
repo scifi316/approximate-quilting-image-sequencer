@@ -31,7 +31,7 @@ class TestBuildDatabase:
         output_dir.mkdir()
 
         faiss_index, frame_ids, frame_to_descriptor_indices = build_database.buildDatabase(
-            input_dir, output_dir=output_dir
+            input_dir, output_dir=output_dir, descriptor_type="sift"
         )
 
         assert list(frame_ids) == ["frame0000.png", "frame0001.png"]
@@ -62,7 +62,7 @@ class TestBuildDatabase:
         output_dir.mkdir()
 
         _, frame_ids, frame_to_descriptor_indices = build_database.buildDatabase(
-            input_dir, output_dir=output_dir
+            input_dir, output_dir=output_dir, descriptor_type="sift"
         )
 
         # Only the two frames with detectable features are indexed.
@@ -79,7 +79,7 @@ class TestBuildDatabase:
         output_dir.mkdir()
 
         faiss_index, frame_ids, frame_to_descriptor_indices = build_database.buildDatabase(
-            input_dir, output_dir=output_dir
+            input_dir, output_dir=output_dir, descriptor_type="sift"
         )
 
         assert frame_ids == []
@@ -91,7 +91,7 @@ class TestBuildDatabase:
         input_dir.mkdir()
 
         with pytest.raises(ValueError):
-            build_database.buildDatabase(input_dir, output_dir=tmp_path, index_type="not_a_real_index_type")
+            build_database.buildDatabase(input_dir, output_dir=tmp_path, descriptor_type="sift", index_type="not_a_real_index_type")
 
 
 class TestIndexTypes:
@@ -111,7 +111,7 @@ class TestIndexTypes:
         output_dir.mkdir()
 
         faiss_index, frame_ids, frame_to_descriptor_indices = build_database.buildDatabase(
-            input_dir, output_dir=output_dir, index_type=index_type
+            input_dir, output_dir=output_dir, descriptor_type="sift", index_type=index_type
         )
 
         assert list(frame_ids) == ["frame0000.png", "frame0001.png", "frame0002.png"]
@@ -133,7 +133,7 @@ class TestIndexTypes:
         output_dir.mkdir()
 
         faiss_index, frame_ids, frame_to_descriptor_indices = build_database.buildDatabase(
-            input_dir, output_dir=output_dir, index_type=index_type
+            input_dir, output_dir=output_dir, descriptor_type="sift", index_type=index_type
         )
 
         assert frame_ids == []
@@ -147,7 +147,7 @@ class TestGpuBuild:
         input_dir.mkdir()
 
         with pytest.raises(ValueError):
-            build_database.buildDatabase(input_dir, output_dir=tmp_path, index_type="hnsw", use_gpu=True)
+            build_database.buildDatabase(input_dir, output_dir=tmp_path, descriptor_type="sift", index_type="hnsw", use_gpu=True)
 
     def test_use_gpu_without_a_gpu_raises(self, tmp_path, monkeypatch):
         input_dir = tmp_path / "input"
@@ -155,7 +155,7 @@ class TestGpuBuild:
         monkeypatch.setattr(build_database.faiss, "get_num_gpus", lambda: 0)
 
         with pytest.raises(RuntimeError):
-            build_database.buildDatabase(input_dir, output_dir=tmp_path, index_type="ivfflat", use_gpu=True)
+            build_database.buildDatabase(input_dir, output_dir=tmp_path, descriptor_type="sift", index_type="ivfflat", use_gpu=True)
 
     @pytest.mark.skipif(build_database.faiss.get_num_gpus() == 0, reason="requires a Faiss-visible GPU")
     def test_use_gpu_produces_a_cpu_loadable_index_with_a_consistent_mapping(self, tmp_path):
@@ -169,7 +169,7 @@ class TestGpuBuild:
         output_dir.mkdir()
 
         faiss_index, frame_ids, frame_to_descriptor_indices = build_database.buildDatabase(
-            input_dir, output_dir=output_dir, index_type="ivfflat", use_gpu=True
+            input_dir, output_dir=output_dir, descriptor_type="sift", index_type="ivfflat", use_gpu=True
         )
 
         assert list(frame_ids) == ["frame0000.png", "frame0001.png", "frame0002.png"]
