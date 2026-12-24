@@ -191,25 +191,15 @@ class TestMatchFeatures:
         assert frame == "frame_a.png"
         assert votes == 2
 
-    def test_descriptor_dimension_lower_than_index_is_zero_padded(self):
-        vectors = np.array([[1, 2, 0, 0], [5, 6, 0, 0]], dtype="float32")
-        index = faiss.IndexFlatL2(4)
-        index.add(vectors)
-        frame_ids = ["low_a.png", "low_b.png"]
-        mapping = [0, 1]
-
-        descriptors = np.array([[1, 2]], dtype="float32")  # 2-D query, 4-D index
-
-        frame, votes = stitch.matchFeatures(descriptors, index, frame_ids, mapping, top_k=1)
-
-        assert frame == "low_a.png"
-        assert votes == 1
-
-    def test_descriptor_dimension_higher_than_index_returns_none(self, small_index):
+    @pytest.mark.parametrize("query_dim", [2, 6])  # index expects 4-D
+    def test_descriptor_dimension_mismatch_raises(self, small_index, query_dim):
         index, frame_ids, mapping, _ = small_index
-        descriptors = np.zeros((1, 6), dtype="float32")  # index expects 4-D
+        descriptors = np.zeros((1, query_dim), dtype="float32")
 
-        assert stitch.matchFeatures(descriptors, index, frame_ids, mapping) == (None, None)
+        with pytest.raises(ValueError, match="different descriptor settings"):
+            stitch.matchFeatures(descriptors, index, frame_ids, mapping)
+        with pytest.raises(ValueError, match="different descriptor settings"):
+            stitch.matchFeaturesBatch([descriptors], index, frame_ids, mapping)
 
     def test_out_of_bounds_descriptor_index_falls_back(self):
         vectors = np.array([[0, 0, 0, 0], [1, 1, 1, 1]], dtype="float32")

@@ -149,3 +149,32 @@ small batches.
   despite many threads existing, i.e. no real parallelism), pass
   `--threads N` explicitly; the harness calls `faiss.omp_set_num_threads()`
   itself rather than relying on the environment's default.
+
+## Output quality: `sift` vs. `tile` vs. `frame`
+
+The sections above measure speed and index recall, not whether the output
+looks like the target. Measured on the `database` release's `input.zip` (5,258
+black-and-white 480x360 frames): frames 2000-2999 held out, 4,258 indexed, 30
+held-out frames quilted at 1440x1080 on 4 CPU cores, with the default index
+type for each mode. `pixel_err` is mean absolute grayscale error (0-255; an
+all-black output scores 124.6).
+
+| mode, chunk size       | vectors | index size | ms/frame | pixel_err |
+|------------------------|--------:|-----------:|---------:|----------:|
+| sift, 96x72            | 512,628 |   402.0 MB |      289 |     123.0 |
+| tile (thumb 4), 96x72  | 106,450 |    49.4 MB |       91 |      43.1 |
+| frame (thumb 8), 96x72 |   4,258 |     3.3 MB |       65 |      10.6 |
+| sift, 40x40            | 512,628 |   402.0 MB |      266 |     124.2 |
+| tile (thumb 4), 40x40  | 459,864 |   213.4 MB |       78 |      69.4 |
+| frame (thumb 8), 40x40 |   4,258 |     3.3 MB |       85 |       8.1 |
+
+- `sift` output is almost entirely black on this footage: flat silhouettes give
+  few keypoints.
+- `tile` matches a target chunk against small *regions* of source frames but
+  pastes the *whole* source frame, so the match does not predict what is shown.
+  Switching to exact search did not help (96x72: 98.6).
+- `frame` compares each chunk with the thumbnail that would be pasted there.
+
+Targets come from the same video as the database, and pixel error favors the
+mode that optimizes it, so check the output by eye on your own target footage.
+Reproduce with `python benchmarks/quality_benchmark.py`.

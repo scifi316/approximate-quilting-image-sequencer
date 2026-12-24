@@ -1,3 +1,4 @@
+import json
 import math
 import os
 import sys
@@ -19,7 +20,10 @@ DESCRIPTOR_DIM = 128  # SIFT descriptor dimensionality
 # needed for fine-grained quilting, since SIFT keypoints don't scale down
 # with tile size and leave most small tiles with nothing to match on. See
 # benchmarks/RESULTS.md for the keypoint-density numbers that motivated this.
-DESCRIPTOR_TYPES = ("sift", "tile")
+# "frame": one thumbnail descriptor per whole source frame. Quilting pastes a
+# whole (shrunken) frame into each chunk, so this compares a target chunk with
+# exactly what would be placed there.
+DESCRIPTOR_TYPES = ("sift", "tile", "frame")
 DEFAULT_DESCRIPTOR_TYPE = "sift"
 
 # Tile-descriptor defaults. 40 evenly divides both 1920 and 1080 (this
@@ -36,6 +40,12 @@ DEFAULT_THUMB_SIZE = 4
 INDEX_TYPES = ("flat", "hnsw", "ivfflat", "ivfpq")
 TRAINED_INDEX_TYPES = ("ivfflat", "ivfpq")
 DEFAULT_INDEX_TYPE = "hnsw"
+# "frame" databases hold one vector per source frame (thousands, not
+# hundreds of thousands), where exact search is cheap.
+DEFAULT_FRAME_INDEX_TYPE = "flat"
+DEFAULT_FRAME_THUMB_SIZE = 8
+
+METADATA_FILENAME = "database_meta.json"
 
 # GPU only meaningfully helps the types that need k-means training -- and of
 # those, only ivfflat was benchmarked on GPU (ivfpq's product-quantizer
@@ -97,13 +107,16 @@ def _extractDescriptors(frame, descriptor_type, sift, chunk_width, chunk_height,
         _, descriptors = sift.detectAndCompute(gray_frame, None)
         return descriptors.astype('float32') if descriptors is not None else None
 
+    if descriptor_type == "frame":
+        chunk_height, chunk_width = frame.shape[:2]  # the whole frame is one tile
+
     descriptors, _, _ = computeTileDescriptors(frame, chunk_width, chunk_height, thumb_size)
     return descriptors
 
 
-def buildDatabase(mv_frames_folder, output_dir=".", index_type=DEFAULT_INDEX_TYPE, use_gpu=False,
+def buildDatabase(mv_frames_folder, output_dir=".", index_type=None, use_gpu=False,
                    descriptor_type=DEFAULT_DESCRIPTOR_TYPE, chunk_width=DEFAULT_CHUNK_WIDTH,
-                   chunk_height=DEFAULT_CHUNK_HEIGHT, thumb_size=DEFAULT_THUMB_SIZE):
+                   chunk_height=DEFAULT_CHUNK_HEIGHT, thumb_size=None):
     """Build a Faiss index of per-frame descriptors from the MV frames, along
     with a mapping from each descriptor back to the frame it came from.
 
@@ -112,8 +125,14 @@ def buildDatabase(mv_frames_folder, output_dir=".", index_type=DEFAULT_INDEX_TYP
     per chunk_width x chunk_height grid tile instead (see
     src.common.computeTileDescriptors) -- required for fine-grained quilting
     (small chunk sizes), since SIFT keypoint density doesn't scale down with
-    tile size. chunk_width/chunk_height/thumb_size are only used in "tile"
-    mode and must match what stitch.py's target-frame processing uses.
+    tile size. chunk_width/chunk_height are only used in "tile" mode.
+    descriptor_type="frame" stores one thumbnail per source frame and places no
+    constraint on the chunk size used at query time.
+
+    index_type and thumb_size default according to descriptor_type. The
+    settings used are written to database_meta.json next to the index, so
+    stitch.py can read them instead of relying on matching environment
+    variables.
 
     For flat/hnsw (no training step), descriptors are added to the Faiss
     index incrementally, one frame at a time, instead of being accumulated
@@ -128,6 +147,11 @@ def buildDatabase(mv_frames_folder, output_dir=".", index_type=DEFAULT_INDEX_TYP
     a CPU index before being returned/written, so no GPU is needed to load
     or query it afterward.
     """
+    if index_type is None:
+        index_type = DEFAULT_FRAME_INDEX_TYPE if descriptor_type == "frame" else DEFAULT_INDEX_TYPE
+    if thumb_size is None:
+        thumb_size = DEFAULT_FRAME_THUMB_SIZE if descriptor_type == "frame" else DEFAULT_THUMB_SIZE
+
     if index_type not in INDEX_TYPES:
         raise ValueError(f"Unknown Faiss index type {index_type!r}; choose from {INDEX_TYPES}.")
     if descriptor_type not in DESCRIPTOR_TYPES:
@@ -217,19 +241,26 @@ def buildDatabase(mv_frames_folder, output_dir=".", index_type=DEFAULT_INDEX_TYP
     np.save(output_dir / 'frame_ids.npy', np.array(frame_ids))
     np.save(output_dir / 'frame_to_descriptor_indices.npy', np.array(frame_to_descriptor_indices))
 
+    metadata = {"descriptor_type": descriptor_type, "index_type": index_type}
+    if descriptor_type != "sift":
+        metadata["thumb_size"] = thumb_size
+    if descriptor_type == "tile":
+        metadata.update(chunk_width=chunk_width, chunk_height=chunk_height)
+    (output_dir / METADATA_FILENAME).write_text(json.dumps(metadata, indent=2))
+
     return faiss_index, frame_ids, frame_to_descriptor_indices
 
 
 if __name__ == "__main__":
     mv_frames_folder = ROOT_DIR / 'data/images/input'
-    index_type = os.environ.get('FAISS_INDEX_TYPE', DEFAULT_INDEX_TYPE)
+    index_type = os.environ.get('FAISS_INDEX_TYPE') or None
     use_gpu = os.environ.get('FAISS_USE_GPU', '').lower() in ('1', 'true', 'yes')
     descriptor_type = os.environ.get('QUILT_DESCRIPTOR_TYPE', DEFAULT_DESCRIPTOR_TYPE)
     chunk_width = int(os.environ.get('QUILT_CHUNK_WIDTH', DEFAULT_CHUNK_WIDTH))
     chunk_height = int(os.environ.get('QUILT_CHUNK_HEIGHT', DEFAULT_CHUNK_HEIGHT))
-    thumb_size = int(os.environ.get('QUILT_THUMB_SIZE', DEFAULT_THUMB_SIZE))
+    thumb_size = int(os.environ.get('QUILT_THUMB_SIZE', 0)) or None
     buildDatabase(mv_frames_folder, output_dir=ROOT_DIR, index_type=index_type, use_gpu=use_gpu,
                   descriptor_type=descriptor_type, chunk_width=chunk_width, chunk_height=chunk_height,
                   thumb_size=thumb_size)
-    print(f"Faiss index ({index_type}{'+gpu' if use_gpu else ''}, descriptor_type={descriptor_type}) "
+    print(f"Faiss index (descriptor_type={descriptor_type}{', gpu build' if use_gpu else ''}) "
           f"created and saved successfully.")

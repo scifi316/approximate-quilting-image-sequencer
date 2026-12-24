@@ -15,13 +15,14 @@ $ ```git clone https://github.com/scifi316/approximate-quilting-image-sequencer.
 
 Download the correct version of necessary binaries from the [Releases](https://github.com/scifi316/approximate-quilting-image-sequencer/releases/tag/database) tab of the repo as well. 
 - ___Current release data package is V1___
+- **Rebuild the database from `input.zip` instead of using the V1 `.bin`/`.npy` files.** They were produced by an older script that mapped most descriptors to the wrong frame.
 
 You will need to extract the binaries and install them in the correct locations.
 
 You should be left with the files:
 - frame_ids.npy
-- frame_to_descriptor_indicies.npy
-- individual_descriptor_faiss_index.bin
+- frame_to_descriptor_indices.npy
+- individual_descriptors_faiss_index.bin
 - input.zip
 
 Create a folder in the root directory called `data`, then create a folder inside that called `images`
@@ -44,8 +45,8 @@ Extract the input.zip file and copy the contents into the `images` folder, while
     - etc...
 
 After creating and transferring the necessary files, navigate back to the root directory of the project where all the READMEs and LICENSE stuff is and copy the `frame_ids.npy`,
-`frame_to_descriptor_indicies.npy`, and
-`individual_descriptor_faiss_index.bin` to the folder.
+`frame_to_descriptor_indices.npy`, and
+`individual_descriptors_faiss_index.bin` to the folder.
 
 _Now we should be able to start running some commands..._
 
@@ -87,6 +88,20 @@ FAISS_INDEX_TYPE=ivfflat FAISS_USE_GPU=1 python src/database/build_database.py
 See `benchmarks/RESULTS.md` for build time / size / query latency / recall
 numbers for each type on this project's dataset, and how they were measured.
 
+#### Recommended for silhouette/flat footage: `frame`
+
+```
+QUILT_DESCRIPTOR_TYPE=frame python src/database/build_database.py
+python src/tests/proto/stitch.py
+```
+
+This stores one small thumbnail per source frame and picks, for each chunk,
+the frame whose shrunken image looks most like it. It needs no GPU, the index
+is a few MB, and one database works with any chunk size that divides the
+target resolution (`QUILT_CHUNK_WIDTH`/`QUILT_CHUNK_HEIGHT`, default 96x72).
+`stitch.py` reads the descriptor settings from `database_meta.json`. See
+`benchmarks/RESULTS.md` for the comparison with the modes below.
+
 #### Descriptor type: sift (default) vs. tile
 
 By default the database is built from sparse SIFT keypoints. Set
@@ -116,12 +131,10 @@ to SIFT) noticeably improves match variety at some further cost. There's no
 single "right" setting here -- it's a real quality/speed tradeoff to tune
 for your source material, not a strict upgrade over `sift` mode.
 
-When building a `tile` database, the same `QUILT_CHUNK_WIDTH`/
-`QUILT_CHUNK_HEIGHT`/`QUILT_THUMB_SIZE`/`QUILT_DESCRIPTOR_TYPE` must be set
-when running `stitch.py` (see below) -- they define the descriptor's vector
-space, and a mismatch between build and query silently produces nonsense
-matches rather than an error. Chunk width/height must evenly divide both
-the database frames' and target frames' resolution.
+The descriptor settings are recorded in `database_meta.json` when the database
+is built, and `stitch.py` reads them from there. Setting a `QUILT_*` variable
+that contradicts the database is an error. For `tile`, chunk width/height must
+evenly divide both the database frames' and target frames' resolution.
 
 To also run the per-frame Faiss search on GPU (separate from the
 GPU-accelerated database *build* above), set `QUILT_USE_GPU=1` when running
@@ -149,13 +162,8 @@ at a time. Per-frame work is dominated by single-threaded SIFT feature
 detection by default, so this scales close to linearly with available CPU
 cores.
 
-If the database was built with `QUILT_DESCRIPTOR_TYPE=tile` (see above), set
-the *same* `QUILT_DESCRIPTOR_TYPE`/`QUILT_CHUNK_WIDTH`/`QUILT_CHUNK_HEIGHT`/
-`QUILT_THUMB_SIZE` here too -- a mismatch silently produces nonsense matches
-rather than an error, since both ends just see "a vector of the expected
-dimension." Also set `QUILT_USE_GPU=1` to run the per-frame Faiss search on
-GPU (requires a `flat`- or `ivfflat`-built database; not supported for
-`hnsw`).
+Set `QUILT_USE_GPU=1` to run the per-frame Faiss search on GPU (requires a
+`flat`- or `ivfflat`-built database; not supported for `hnsw`).
 
 #### More granular quilting without changing tile size: `QUILT_UPSCALE_WIDTH`/`QUILT_UPSCALE_HEIGHT`
 
